@@ -23,3 +23,51 @@
 .permission-columns input{width:auto;accent-color:var(--gold)}
 @media(max-width:900px){.app-shell[dir=rtl] .main{margin-right:68px;margin-left:0}}
 @media(max-width:1150px){.structure-layout{grid-template-columns:1fr}}
+.sidebar nav{min-height:0;overflow-y:auto;overflow-x:hidden;display:block;padding-right:3px;scrollbar-color:#4e4228 #111}
+.nav-section{margin:0 0 5px}
+.nav-section-toggle{width:100%;display:flex;align-items:center;gap:10px;padding:10px 11px;background:transparent;border:0;border-radius:3px;color:#c5c0b5;text-align:left}
+.nav-section-toggle>span{width:17px;color:var(--gold);font-size:15px}
+.nav-section-toggle b{font-size:11px;font-weight:600;letter-spacing:.03em}
+.nav-section-toggle i{margin-left:auto;color:#8f8878;font:12px "DM Mono",monospace;font-style:normal}
+.nav-section-toggle.section-active{background:#17150f}
+.nav-section-items{display:grid;gap:2px;margin:2px 0 7px 25px;padding-left:9px;border-left:1px solid #302c20}
+.nav-subitem{width:100%;display:flex;justify-content:space-between;align-items:center;gap:6px;padding:7px 8px;background:transparent;border:0;color:#939087;text-align:left;font-size:10px;border-radius:2px}
+.nav-subitem:hover,.nav-subitem.selected{color:#f0d99b;background:#211c12}
+.nav-subitem small{font:8px "DM Mono",monospace;color:var(--gold)}
+.mobile-page-select{display:none}
+.role-permission-list{border:1px solid var(--line);padding:10px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.role-permission-list legend{font:8px "DM Mono",monospace;color:#bfa568}
+.role-permission-list label,.member-checklist label{display:flex;align-items:center;gap:7px;color:#aaa69b;font:9px "DM Mono",monospace;letter-spacing:0}
+.role-permission-list input,.member-checklist input,.toggle-label input{width:auto;accent-color:var(--gold)}
+.member-checklist{max-height:210px;overflow:auto;display:grid;gap:8px;padding:10px;border:1px solid var(--line);background:#0d0d0c}
+.member-checklist .muted{font-size:10px}
+.member-selected{background:#201b11!important}
+.member-action-panel{margin-top:17px;padding:15px;border:1px solid #363125;background:#15140f}
+.member-action-panel h3{margin:0 0 14px;font:500 16px "Playfair Display",serif}
+.toggle-label{display:flex!important;align-items:center;gap:9px!important}
+.operation-progress{display:grid;grid-template-columns:1fr;gap:9px;margin-bottom:15px;padding:13px;border:1px solid #514326;background:#19160f;color:#e3d2a7}
+.operation-progress div{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.operation-progress b{font-size:11px}
+.operation-progress span{font:9px "DM Mono",monospace;color:#aaa28d}
+.operation-progress progress{width:100%;height:8px;accent-color:var(--gold)}
+.account-summary{display:grid;gap:9px;margin-bottom:18px;padding:14px;background:#0d0d0c;border:1px solid var(--line);font-size:11px}
+.account-summary code{color:var(--gold);font-size:10px}
+.account-summary span{color:var(--muted)}
+.mobile-page-select{background:#121210;color:#d9d4c9;border:1px solid var(--line);border-radius:3px;padding:7px;max-width:180px;font-size:10px}
+.app-shell[dir=rtl] .nav-section-items{margin:2px 25px 7px 0;padding:0 9px 0 0;border-left:0;border-right:1px solid #302c20}
+.app-shell[dir=rtl] .nav-section-toggle,.app-shell[dir=rtl] .nav-subitem{text-align:right}
+.app-shell[dir=rtl] .nav-section-toggle i{margin-left:0;margin-right:auto}
+.login-card .brand-slogan{margin:0;color:#d9bd73;font:10px "DM Mono",monospace;letter-spacing:.24em}
+.login-card h1{font-size:32px;letter-spacing:.16em;color:#e5cf93;text-shadow:0 0 24px #c8a75e24}
+.brand small{letter-spacing:.12em}
+@media(max-width:900px){
+  .sidebar nav{display:none}
+  .side-label{display:none}
+  .mobile-page-select{display:block}
+}
+@media(max-width:600px){
+  .top-actions{min-width:0}
+  .mobile-page-select{max-width:105px;padding:6px;font-size:9px}
+  .operation-progress div{display:grid}
+  .role-permission-list{grid-template-columns:1fr}
+}

@@ -8,14 +8,18 @@ import { Client, GatewayIntentBits, PermissionFlagsBits } from "discord.js";
 import { loadConfig } from "./config.js";
 import { openDatabase, createStore } from "./db.js";
 import { SECURITY_MODULES, createSecurityMonitor } from "./modules.js";
-import { createActionService, actionSchema } from "./actions.js";
+import { createActionService, actionSchema, DEFAULT_GUILD_SETTINGS } from "./actions.js";
 import { createAssistant } from "./assistant.js";
+import { attachCommunityHandlers } from "./community.js";
+import { createFileCenter } from "./file-center.js";
+import { deliverDueMessages } from "./scheduler.js";
 
 const config = loadConfig();
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const dataDir = resolve(root, config.DATA_DIR);
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 const store = createStore(openDatabase(dataDir));
+const fileCenter = createFileCenter({ store, dataDir, maxFileBytes: config.MAX_UPLOAD_BYTES });
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -29,7 +33,7 @@ const client = new Client({
 });
 
 const monitor = createSecurityMonitor({ client, store });
-const actions = createActionService({ client, store, monitor });
+const actions = createActionService({ client, store, monitor, fileCenter });
 const assistant = createAssistant(config);
 const app = express();
 const pendingConfirmations = new Map();
@@ -138,7 +142,7 @@ async function requireGuild(session, guildId) {
     throw new Error("You need Manage Server or Administrator permission in this server.");
   }
   const guild = client.guilds.cache.get(guildId) ?? await optionalDiscordResource(client.guilds.fetch(guildId));
-  if (!guild) throw new Error("JOKER CONTROL has not joined this server.");
+  if (!guild) throw new Error("INFINOX has not joined this server.");
   await guild.members.fetchMe();
   return { guild, access };
 }
@@ -276,7 +280,11 @@ app.get("/api/guild/:guildId/overview", requireAuth, rateLimit(60, 60_000), asyn
   const { guild } = await requireGuild(req.session, req.params.guildId);
   const moduleStatuses = monitor.getAllStatus(guild);
   res.json({
-    guild: { id: guild.id, name: guild.name, icon: guild.iconURL({ size: 96 }), memberCount: guild.memberCount },
+    guild: {
+      id: guild.id, name: guild.name, icon: guild.iconURL({ size: 96 }), memberCount: guild.memberCount,
+      ownerId: guild.ownerId, createdAt: guild.createdAt.toISOString()
+    },
+    bot: { connected: client.isReady(), username: client.user?.username ?? null, id: client.user?.id ?? null },
     stats: { members: guild.memberCount, channels: guild.channels.cache.size, roles: guild.roles.cache.size },
     modules: moduleStatuses,
     events: store.listEvents(guild.id, 30),
@@ -291,16 +299,104 @@ app.get("/api/guild/:guildId/members", requireAuth, rateLimit(40, 60_000), async
   if (query.length < 2) return res.json([]);
   const found = await guild.members.fetch({ query, limit: 20 });
   res.json([...found.values()].map((member) => ({
-    id: member.id, username: member.user.username, displayName: member.displayName, bot: member.user.bot
+    id: member.id, username: member.user.username, displayName: member.displayName, bot: member.user.bot,
+    administrator: member.permissions.has(PermissionFlagsBits.Administrator),
+    accountCreatedAt: member.user.createdAt.toISOString(),
+    joinedAt: member.joinedAt?.toISOString() ?? null,
+    timeoutUntil: member.communicationDisabledUntil?.toISOString() ?? null,
+    roles: member.roles.cache.filter((role) => role.id !== guild.id).map((role) => ({ id: role.id, name: role.name }))
   })));
 });
 
 app.get("/api/guild/:guildId/resources", requireAuth, async (req, res) => {
   const { guild } = await requireGuild(req.session, req.params.guildId);
   res.json({
-    channels: [...guild.channels.cache.values()].map((item) => ({ id: item.id, name: item.name, type: item.type })),
-    roles: [...guild.roles.cache.values()].map((item) => ({ id: item.id, name: item.name, position: item.position }))
+    channels: [...guild.channels.cache.values()].map((item) => ({
+      id: item.id, name: item.name, type: item.type, parentId: item.parentId
+    })),
+    roles: [...guild.roles.cache.values()].map((item) => ({
+      id: item.id, name: item.name, position: item.position, color: item.hexColor,
+      administrator: item.permissions.has(PermissionFlagsBits.Administrator),
+      managed: item.managed, permissions: item.permissions.toArray()
+    }))
   });
+});
+
+app.get("/api/guild/:guildId/settings/:setting", requireAuth, rateLimit(60, 60_000), async (req, res) => {
+  const { guild } = await requireGuild(req.session, req.params.guildId);
+  if (!Object.hasOwn(DEFAULT_GUILD_SETTINGS, req.params.setting)) return res.status(404).json({ error: "Unknown server setting." });
+  res.json({
+    setting: req.params.setting,
+    value: store.getGuildSetting(guild.id, req.params.setting) ?? DEFAULT_GUILD_SETTINGS[req.params.setting]
+  });
+});
+
+app.get("/api/guild/:guildId/files", requireAuth, rateLimit(60, 60_000), async (req, res) => {
+  const { guild } = await requireGuild(req.session, req.params.guildId);
+  const files = fileCenter.list(guild.id);
+  res.json({
+    files,
+    stats: {
+      count: files.length,
+      bytes: files.reduce((total, file) => total + file.size_bytes, 0),
+      downloads: files.reduce((total, file) => total + file.download_count, 0)
+    }
+  });
+});
+
+app.post("/api/guild/:guildId/files", requireAuth, requireCsrf, rateLimit(5, 60_000),
+  express.raw({ type: "application/vnd.android.package-archive", limit: config.MAX_UPLOAD_BYTES }), async (req, res) => {
+    const { guild } = await requireGuild(req.session, req.params.guildId);
+    if (!Buffer.isBuffer(req.body)) return res.status(415).json({ error: "Upload an APK using application/vnd.android.package-archive." });
+    let filename;
+    try {
+      filename = decodeURIComponent(String(req.get("x-file-name") ?? "").slice(0, 512));
+    } catch {
+      return res.status(400).json({ error: "The uploaded filename was malformed." });
+    }
+    const uploaded = await fileCenter.upload({ guildId: guild.id, actorId: req.session.user_id, filename, content: req.body });
+    store.logAction({
+      guildId: guild.id, actorId: req.session.user_id, action: "file_upload",
+      target: uploaded.filename, outcome: "success",
+      detail: { fileId: uploaded.id, sizeBytes: uploaded.sizeBytes }
+    });
+    res.status(201).json(uploaded);
+  });
+
+app.post("/api/guild/:guildId/files/:fileId/link", requireAuth, requireCsrf, rateLimit(20, 60_000), async (req, res) => {
+  const { guild } = await requireGuild(req.session, req.params.guildId);
+  const link = await fileCenter.createLink({
+    guildId: guild.id, fileId: req.params.fileId, sessionId: req.session.id
+  });
+  store.logAction({
+    guildId: guild.id, actorId: req.session.user_id, action: "file_download_link",
+    target: req.params.fileId, outcome: "success", detail: { expiresAt: link.expiresAt }
+  });
+  res.json({ url: `/api/files/download/${link.token}`, expiresAt: link.expiresAt });
+});
+
+app.get("/api/files/download/:token", requireAuth, rateLimit(30, 60_000), async (req, res) => {
+  const file = fileCenter.resolveDownload(req.params.token, req.session.id);
+  if (!file) return res.status(404).json({ error: "Download link is invalid, expired, or belongs to another session." });
+  await requireGuild(req.session, file.guildId);
+  res.download(file.path, file.filename, (error) => {
+    if (error) {
+      console.error("APK download failed:", error.message);
+      if (!res.headersSent) res.status(404).json({ error: "The requested file is unavailable." });
+      return;
+    }
+    fileCenter.recordDownload(file.fileId);
+  });
+});
+
+app.get("/api/guild/:guildId/scheduled", requireAuth, rateLimit(60, 60_000), async (req, res) => {
+  const { guild } = await requireGuild(req.session, req.params.guildId);
+  res.json(store.listScheduledMessages(guild.id));
+});
+
+app.get("/api/guild/:guildId/custom-commands", requireAuth, rateLimit(60, 60_000), async (req, res) => {
+  const { guild } = await requireGuild(req.session, req.params.guildId);
+  res.json(store.listCustomCommands(guild.id));
 });
 
 app.post("/api/assistant/interpret", requireAuth, requireCsrf, rateLimit(20, 60_000), async (req, res) => {
@@ -331,7 +427,8 @@ app.post("/api/actions/preview", requireAuth, requireCsrf, rateLimit(20, 60_000)
   }
   const confirmationId = randomBytes(24).toString("hex");
   pendingConfirmations.set(`${req.session.id}:${confirmationId}`, {
-    guildId: guild.id, action: stableStringify(preview.action), expiresAt: Date.now() + 180_000
+    guildId: guild.id, action: stableStringify(preview.action), summary: preview.summary,
+    expiresAt: Date.now() + 180_000
   });
   res.json({ ...preview, confirmationId });
 });
@@ -346,6 +443,15 @@ app.post("/api/actions/execute", requireAuth, requireCsrf, rateLimit(10, 60_000)
     return res.status(403).json({ error: "Confirmation is missing, expired, or does not match the reviewed action. Preview it again." });
   }
   try {
+    const refreshedPreview = await actions.preview(guild, req.session.user_id, req.body.action);
+    if (refreshedPreview.summary !== confirmation.summary) {
+      store.logAction({
+        guildId: guild.id, actorId: req.session.user_id, action: String(req.body.action?.type ?? "unknown"),
+        target: refreshedPreview.summary, outcome: "failed",
+        detail: { error: "Server state changed after the reviewed preview." }
+      });
+      return res.status(409).json({ error: "Server state changed after your review. Preview the updated action before confirming." });
+    }
     const result = await actions.execute(guild, req.session.user_id, req.body.action);
     res.json(result);
   } catch (error) {
@@ -355,6 +461,13 @@ app.post("/api/actions/execute", requireAuth, requireCsrf, rateLimit(10, 60_000)
     });
     throw error;
   }
+});
+
+app.get("/api/guild/:guildId/operations/:operationId", requireAuth, rateLimit(120, 60_000), async (req, res) => {
+  const { guild } = await requireGuild(req.session, req.params.guildId);
+  const operation = actions.getOperation(req.params.operationId, guild.id, req.session.user_id);
+  if (!operation) return res.status(404).json({ error: "Operation not found or no longer available." });
+  res.json(operation);
 });
 
 app.get("/api/guild/:guildId/activity", requireAuth, rateLimit(60, 60_000), async (req, res) => {
@@ -391,7 +504,13 @@ app.use((error, _req, res, _next) => {
   res.status(error.status ?? 400).json({ error: error.message || "Request failed." });
 });
 
-client.once("ready", () => console.log(`JOKER CONTROL connected as ${client.user.tag}`));
+client.once("ready", () => console.log(`INFINOX connected as ${client.user.tag}`));
 client.on("error", (error) => console.error("Discord client error:", error.message));
+attachCommunityHandlers(client, store);
 await client.login(config.DISCORD_BOT_TOKEN);
-app.listen(config.PORT, () => console.log(`JOKER CONTROL server listening on :${config.PORT}`));
+app.listen(config.PORT, () => console.log(`INFINOX server listening on :${config.PORT}`));
+const schedulerTimer = setInterval(() => {
+  deliverDueMessages({ client, store }).catch((error) => console.error("Scheduled message worker failed:", error.message));
+}, 15_000);
+schedulerTimer.unref();
+deliverDueMessages({ client, store }).catch((error) => console.error("Scheduled message worker failed:", error.message));

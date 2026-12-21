@@ -107,7 +107,7 @@ export function createSecurityMonitor({ client, store }) {
 
   async function notify(guild, module, options, summary, detail, severity = "warning") {
     store.logEvent({ guildId: guild.id, moduleId: module.id, severity, summary, detail });
-    const channelId = options.threshold.alertChannelId;
+    const channelId = options.threshold.alertChannelId || store.getGuildSetting?.(guild.id, "notifications")?.alertChannelId;
     if (!channelId) return;
     const channel = guild.channels.cache.get(channelId);
     if (!channel?.isTextBased() || !channel.permissionsFor(guild.members.me)?.has(PermissionFlagsBits.SendMessages)) return;
@@ -122,7 +122,7 @@ export function createSecurityMonitor({ client, store }) {
         store.logEvent({ guildId: message.guild.id, moduleId: "mitigation", severity: "error", summary: "Message deletion mitigation failed", detail: { messageId: message.id, error: error.message } });
       });
     } else if (options.action === "timeout" && message.member?.moderatable) {
-      await message.member.timeout(10 * 60 * 1000, "JOKER CONTROL automated security threshold").catch((error) => {
+      await message.member.timeout(10 * 60 * 1000, "INFINOX automated security threshold").catch((error) => {
         store.logEvent({ guildId: message.guild.id, moduleId: "mitigation", severity: "error", summary: "Timeout mitigation failed", detail: { userId: message.author.id, error: error.message } });
       });
     }
@@ -355,10 +355,12 @@ export function createSecurityMonitor({ client, store }) {
         if (options.action === "timeout") required.push(PermissionFlagsBits.ModerateMembers);
       }
       const missingPermissions = required.filter((permission) => !botPermissions?.has(permission));
-      const alertChannel = options.enabled && options.threshold.alertChannelId
-        ? guild.channels.cache.get(options.threshold.alertChannelId)
+      const notifications = store.getGuildSetting?.(guild.id, "notifications");
+      const alertChannelId = options.threshold.alertChannelId || notifications?.alertChannelId || "";
+      const alertChannel = options.enabled && alertChannelId
+        ? guild.channels.cache.get(alertChannelId)
         : null;
-      const missingAlertPermission = Boolean(options.enabled && options.threshold.alertChannelId &&
+      const missingAlertPermission = Boolean(options.enabled && alertChannelId &&
         (!alertChannel?.isTextBased() || !alertChannel.permissionsFor(guild.members.me)?.has(PermissionFlagsBits.SendMessages)));
       return {
         ...module, permissions: required.map((permission) => permissionLabels.get(permission) ?? permission.toString()),

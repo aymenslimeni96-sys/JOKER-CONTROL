@@ -53,6 +53,54 @@ export function openDatabase(dataDir) {
       deny_bits TEXT NOT NULL,
       PRIMARY KEY (guild_id, channel_id)
     );
+    CREATE TABLE IF NOT EXISTS guild_settings (
+      guild_id TEXT NOT NULL,
+      setting_key TEXT NOT NULL,
+      value_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (guild_id, setting_key)
+    );
+    CREATE TABLE IF NOT EXISTS scheduled_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      message TEXT NOT NULL,
+      scheduled_at INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      claimed_at TEXT,
+      sent_at TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS custom_commands (
+      guild_id TEXT NOT NULL,
+      command_name TEXT NOT NULL,
+      channel_id TEXT NOT NULL DEFAULT '',
+      response TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (guild_id, command_name)
+    );
+    CREATE TABLE IF NOT EXISTS file_assets (
+      id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      storage_name TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      download_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS download_links (
+      token_hash TEXT PRIMARY KEY,
+      file_id TEXT NOT NULL,
+      guild_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS scheduled_messages_due ON scheduled_messages(status, scheduled_at);
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -125,6 +173,82 @@ export function createStore(db) {
       }
     },
     getLockdown: (guildId) => db.prepare("SELECT * FROM lockdowns WHERE guild_id = ?").all(guildId),
-    clearLockdown: (guildId) => db.prepare("DELETE FROM lockdowns WHERE guild_id = ?").run(guildId)
+    clearLockdown: (guildId, channelId) => channelId
+      ? db.prepare("DELETE FROM lockdowns WHERE guild_id = ? AND channel_id = ?").run(guildId, channelId)
+      : db.prepare("DELETE FROM lockdowns WHERE guild_id = ?").run(guildId),
+    getGuildSetting: (guildId, key) => {
+      const row = db.prepare("SELECT value_json FROM guild_settings WHERE guild_id = ? AND setting_key = ?").get(guildId, key);
+      return row ? JSON.parse(row.value_json) : null;
+    },
+    saveGuildSetting: (guildId, key, value) => db.prepare(`
+      INSERT INTO guild_settings (guild_id, setting_key, value_json, updated_at)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(guild_id, setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = CURRENT_TIMESTAMP
+    `).run(guildId, key, JSON.stringify(value)),
+    addScheduledMessage: ({ guildId, actorId, channelId, message, scheduledAt }) => {
+      const result = db.prepare(`
+        INSERT INTO scheduled_messages (guild_id, actor_id, channel_id, message, scheduled_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(guildId, actorId, channelId, message, scheduledAt);
+      return Number(result.lastInsertRowid);
+    },
+    listScheduledMessages: (guildId) => db.prepare(
+      "SELECT id, actor_id, channel_id, message, scheduled_at, status, sent_at, error, created_at FROM scheduled_messages WHERE guild_id = ? ORDER BY scheduled_at DESC LIMIT 100"
+    ).all(guildId),
+    cancelScheduledMessage: (guildId, id) => db.prepare(
+      "UPDATE scheduled_messages SET status = 'cancelled' WHERE guild_id = ? AND id = ? AND status = 'pending'"
+    ).run(guildId, id),
+    claimDueScheduledMessages: (now, limit = 10) => {
+      const rows = db.prepare(
+        "SELECT * FROM scheduled_messages WHERE scheduled_at <= ? AND (status = 'pending' OR (status = 'sending' AND claimed_at < datetime('now', '-5 minutes'))) ORDER BY scheduled_at ASC LIMIT ?"
+      ).all(now, limit);
+      const claim = db.prepare("UPDATE scheduled_messages SET status = 'sending', claimed_at = CURRENT_TIMESTAMP WHERE id = ? AND (status = 'pending' OR (status = 'sending' AND claimed_at < datetime('now', '-5 minutes')))");
+      return rows.filter((row) => claim.run(row.id).changes === 1);
+    },
+    finishScheduledMessage: (id, status, error = null) => db.prepare(
+      "UPDATE scheduled_messages SET status = ?, sent_at = CURRENT_TIMESTAMP, error = ? WHERE id = ?"
+    ).run(status, error, id),
+    getCustomCommand: (guildId, commandName) => db.prepare(
+      "SELECT * FROM custom_commands WHERE guild_id = ? AND command_name = ?"
+    ).get(guildId, commandName),
+    listCustomCommands: (guildId) => db.prepare(
+      "SELECT command_name, channel_id, response, actor_id, updated_at FROM custom_commands WHERE guild_id = ? ORDER BY command_name"
+    ).all(guildId),
+    saveCustomCommand: ({ guildId, commandName, channelId, response, actorId }) => db.prepare(`
+      INSERT INTO custom_commands (guild_id, command_name, channel_id, response, actor_id, updated_at)
+      VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(guild_id, command_name) DO UPDATE SET
+        channel_id = excluded.channel_id, response = excluded.response,
+        actor_id = excluded.actor_id, updated_at = CURRENT_TIMESTAMP
+    `).run(guildId, commandName, channelId, response, actorId),
+    deleteCustomCommand: (guildId, commandName) => db.prepare(
+      "DELETE FROM custom_commands WHERE guild_id = ? AND command_name = ?"
+    ).run(guildId, commandName),
+    addFileAsset: (asset) => db.prepare(`
+      INSERT INTO file_assets (id, guild_id, actor_id, filename, storage_name, size_bytes)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(asset.id, asset.guildId, asset.actorId, asset.filename, asset.storageName, asset.sizeBytes),
+    listFileAssets: (guildId) => db.prepare(
+      "SELECT id, actor_id, filename, size_bytes, download_count, created_at FROM file_assets WHERE guild_id = ? ORDER BY created_at DESC"
+    ).all(guildId),
+    getFileAsset: (guildId, id) => db.prepare(
+      "SELECT * FROM file_assets WHERE guild_id = ? AND id = ?"
+    ).get(guildId, id),
+    deleteFileAsset: (guildId, id) => {
+      db.prepare("DELETE FROM download_links WHERE guild_id = ? AND file_id = ?").run(guildId, id);
+      return db.prepare("DELETE FROM file_assets WHERE guild_id = ? AND id = ?").run(guildId, id);
+    },
+    createDownloadLink: ({ tokenHash, fileId, guildId, sessionId, expiresAt }) => db.prepare(`
+      INSERT INTO download_links (token_hash, file_id, guild_id, session_id, expires_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(tokenHash, fileId, guildId, sessionId, expiresAt),
+    getDownloadLink: (tokenHash, sessionId, now) => db.prepare(`
+      SELECT download_links.*, file_assets.filename, file_assets.storage_name, file_assets.size_bytes
+      FROM download_links JOIN file_assets ON file_assets.id = download_links.file_id
+      WHERE token_hash = ? AND session_id = ? AND expires_at > ?
+    `).get(tokenHash, sessionId, now),
+    incrementFileDownloads: (id) => db.prepare(
+      "UPDATE file_assets SET download_count = download_count + 1 WHERE id = ?"
+    ).run(id)
   };
 }
