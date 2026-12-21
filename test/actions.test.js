@@ -16,15 +16,20 @@ function role(position) {
 }
 
 function member(id, permissions, position, overrides = {}) {
+  const cache = new Map();
   return {
     id, user: { id, tag: `user-${id}`, bot: false }, permissions: new PermissionsBitField(permissions),
-    roles: { highest: role(position) }, ...overrides
+    roles: {
+      highest: role(position), cache,
+      add: async (targetRole) => cache.set(targetRole.id, targetRole),
+      remove: async (targetRole) => cache.delete(targetRole.id)
+    }, ...overrides
   };
 }
 
 function setup({ actorPermissions = [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.BanMembers],
   targetPermissions = [], targetPosition = 1, actorPosition = 5, botPermissions = [PermissionFlagsBits.BanMembers, PermissionFlagsBits.ViewChannel],
-  ownerId = OWNER_ID, rolePosition = 3, rolePermissions = [] } = {}) {
+  ownerId = OWNER_ID, rolePosition = 3, rolePermissions = [], fileCenter = null } = {}) {
   const actor = member(ACTOR_ID, actorPermissions, actorPosition);
   const bot = member(BOT_ID, botPermissions, 10);
   const target = member(TARGET_ID, targetPermissions, targetPosition);
@@ -36,9 +41,11 @@ function setup({ actorPermissions = [PermissionFlagsBits.ManageGuild, Permission
   const actionLogs = [];
   let savedLockdown = [];
   const moduleSettings = new Map();
+  const guildSettings = new Map();
   const guild = {
     id: "200000000000000001", ownerId, client: { user: { id: BOT_ID } },
     members: { fetch: async (id) => {
+      if (id === undefined) return new Map(members);
       if (!members.has(id)) throw Object.assign(new Error("not found"), { status: 404 });
       return members.get(id);
     } },
@@ -47,6 +54,8 @@ function setup({ actorPermissions = [PermissionFlagsBits.ManageGuild, Permission
   const store = {
     getLockdown: () => savedLockdown, latestBackup: () => null, logAction: (entry) => actionLogs.push(entry),
     getSetting: (_guildId, moduleId) => moduleSettings.get(moduleId),
+    getGuildSetting: (_guildId, key) => guildSettings.get(key),
+    saveGuildSetting: (_guildId, key, value) => guildSettings.set(key, value),
     saveSetting: (entry) => moduleSettings.set(entry.moduleId, {
       module_id: entry.moduleId, enabled: Number(entry.enabled),
       threshold_json: JSON.stringify(entry.threshold), action: entry.action
@@ -54,8 +63,8 @@ function setup({ actorPermissions = [PermissionFlagsBits.ManageGuild, Permission
     saveLockdown: (guildId, entries) => { savedLockdown = entries.map((entry) => ({ guild_id: guildId, channel_id: entry.channelId, allow_bits: entry.allow, deny_bits: entry.deny })); },
     clearLockdown: () => { savedLockdown = []; }
   };
-  const service = createActionService({ client: {}, store, monitor: { getAllStatus: () => [] } });
-  return { service, guild, actor, bot, target, actionLogs, moduleSettings, store };
+  const service = createActionService({ client: {}, store, monitor: { getAllStatus: () => [] }, fileCenter });
+  return { service, guild, actor, bot, target, actionLogs, moduleSettings, guildSettings, store };
 }
 
 test("action schema rejects arbitrary Discord calls and unsafe role permissions", () => {
@@ -72,6 +81,7 @@ test("every supported action has a strict validated parameter shape and a permis
     [{ type: "ban", memberId: TARGET_ID }, PermissionFlagsBits.BanMembers],
     [{ type: "unban", userId: TARGET_ID }, PermissionFlagsBits.BanMembers],
     [{ type: "timeout", memberId: TARGET_ID, durationMinutes: 10 }, PermissionFlagsBits.ModerateMembers],
+    [{ type: "remove_timeout", memberId: TARGET_ID }, PermissionFlagsBits.ModerateMembers],
     [{ type: "dm", memberId: TARGET_ID, message: "Hello" }, PermissionFlagsBits.ManageGuild],
     [{ type: "announcement", channelId: TARGET_ID, message: "Hello" }, PermissionFlagsBits.ManageGuild],
     [{ type: "create_channel", channelName: "news", channelType: "text" }, PermissionFlagsBits.ManageChannels],
@@ -81,6 +91,10 @@ test("every supported action has a strict validated parameter shape and a permis
     [{ type: "edit_role", roleId: TARGET_ID, roleName: "helper" }, PermissionFlagsBits.ManageRoles],
     [{ type: "assign_role", memberId: TARGET_ID, roleId: OWNER_ID }, PermissionFlagsBits.ManageRoles],
     [{ type: "remove_role", memberId: TARGET_ID, roleId: OWNER_ID }, PermissionFlagsBits.ManageRoles],
+    [{ type: "bulk_role", operation: "assign", roleId: OWNER_ID, scope: "all" }, PermissionFlagsBits.ManageRoles],
+    [{ type: "delete_role", roleId: OWNER_ID }, PermissionFlagsBits.ManageRoles],
+    [{ type: "lock_channel", channelId: TARGET_ID }, PermissionFlagsBits.ManageChannels],
+    [{ type: "unlock_channel", channelId: TARGET_ID }, PermissionFlagsBits.ManageChannels],
     [{ type: "channel_permissions", channelId: TARGET_ID, targetId: OWNER_ID, targetType: "role", allow: ["ViewChannel"], deny: [] }, PermissionFlagsBits.ManageChannels],
     [{ type: "stats" }, PermissionFlagsBits.ManageGuild],
     [{ type: "search_members", query: "alice" }, PermissionFlagsBits.ManageGuild],
@@ -88,7 +102,11 @@ test("every supported action has a strict validated parameter shape and a permis
     [{ type: "recent_actions" }, PermissionFlagsBits.ManageGuild],
     [{ type: "module_setting", moduleId: "anti_spam", enabled: true }, PermissionFlagsBits.ManageGuild],
     [{ type: "backup_create" }, PermissionFlagsBits.ManageGuild],
-    [{ type: "backup_recover" }, PermissionFlagsBits.ManageGuild]
+    [{ type: "backup_recover" }, PermissionFlagsBits.ManageGuild],
+    [{ type: "guild_setting", setting: "welcome", value: { enabled: false, channelId: "", template: "Welcome!", imageUrl: "", autoRoleId: "" } }, PermissionFlagsBits.ManageGuild],
+    [{ type: "ticket_panel_post" }, PermissionFlagsBits.ManageGuild],
+    [{ type: "verification_panel_post" }, PermissionFlagsBits.ManageGuild],
+    [{ type: "suggestion_submit", channelId: TARGET_ID, message: "Add more events" }, PermissionFlagsBits.ManageGuild]
   ];
   const restricted = setup({ actorPermissions: [PermissionFlagsBits.ViewChannel] });
   for (const [action, permission] of cases) {
@@ -165,6 +183,48 @@ test("announcement execution sends only to the reviewed channel", async () => {
   const result = await service.execute(guild, ACTOR_ID, {
     type: "announcement", channelId: TARGET_ID, message: "Server update"
   });
+
+  test("announcement embed payloads remain structured and mentions stay disabled", async () => {
+    const { service, guild, bot } = setup({ botPermissions: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks] });
+    const channel = {
+      id: TARGET_ID, name: "announcements", isTextBased: () => true,
+      permissionsFor: () => bot.permissions,
+      send: async (payload) => { channel.payload = payload; return { id: "400000000000000003" }; }
+    };
+    guild.channels = { fetch: async () => channel };
+    const result = await service.execute(guild, ACTOR_ID, {
+      type: "announcement", channelId: TARGET_ID, embed: { title: "Update", description: "Details", color: "#c8a75e" }
+    });
+
+    test("announcement preview validates server-owned APK attachments and applies conservative limits", async () => {
+      const file = { id: "20000000-0000-4000-8000-000000000001", filename: "guide.apk", size_bytes: 32 };
+      const fileCenter = {
+        find: (_guildId, id) => id === file.id ? file : undefined,
+        readAttachment: async () => ({ content: Buffer.from([0x50, 0x4b, 0x03, 0x04]), file })
+      };
+      const { service, guild, bot } = setup({
+        botPermissions: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles],
+        fileCenter
+      });
+      const channel = {
+        id: TARGET_ID, name: "announcements", isTextBased: () => true,
+        permissionsFor: () => bot.permissions,
+        send: async (payload) => { channel.payload = payload; return { id: "400000000000000004" }; }
+      };
+      guild.channels = { fetch: async () => channel };
+      const result = await service.execute(guild, ACTOR_ID, {
+        type: "announcement", channelId: TARGET_ID, attachmentFileIds: [file.id]
+      });
+      assert.equal(result.result.verified, true);
+      assert.equal(channel.payload.files.length, 1);
+      await assert.rejects(service.preview(guild, ACTOR_ID, {
+        type: "announcement", channelId: TARGET_ID, attachmentFileIds: ["20000000-0000-4000-8000-000000000002"]
+      }), /no longer exists/);
+    });
+    assert.equal(result.result.verified, true);
+    assert.equal(channel.payload.embeds[0].data.title, "Update");
+    assert.deepEqual(channel.payload.allowedMentions, { parse: [] });
+  });
   assert.equal(result.result.verified, true);
   assert.equal(channel.payload.content, "Server update");
   assert.equal(channel.payload.allowedMentions.parse.length, 0);
@@ -221,6 +281,86 @@ test("module settings require confirmation and validate mitigation permissions",
 test("role changes enforce hierarchy and block administrator-role assignment or editing", async () => {
   const allowed = setup({
     actorPermissions: [PermissionFlagsBits.ManageRoles], botPermissions: [PermissionFlagsBits.ManageRoles]
+  });
+
+  test("bulk role previews count only eligible members and execution reports verified progress", async () => {
+    const { service, guild, target, actionLogs } = setup({
+      actorPermissions: [PermissionFlagsBits.ManageRoles],
+      botPermissions: [PermissionFlagsBits.ManageRoles],
+      targetPermissions: []
+    });
+    const action = { type: "bulk_role", operation: "assign", roleId: OWNER_ID, scope: "all" };
+    const preview = await service.preview(guild, ACTOR_ID, action);
+    assert.equal(preview.confirmationRequired, true);
+    assert.match(preview.summary, /1 affected; 2 protected or unchanged/);
+
+    const started = await service.execute(guild, ACTOR_ID, action);
+    assert.equal(started.result.total, 1);
+    let progress = service.getOperation(started.result.operationId, guild.id, ACTOR_ID);
+    while (progress.status === "running") {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      progress = service.getOperation(started.result.operationId, guild.id, ACTOR_ID);
+    }
+    assert.equal(progress.status, "completed");
+    assert.equal(progress.succeeded, 1);
+    assert.equal(target.roles.cache.has(OWNER_ID), true);
+    assert.equal(actionLogs.at(-1).outcome, "success");
+    assert.equal(service.getOperation(started.result.operationId, guild.id, TARGET_ID), null);
+  });
+
+  test("bulk role actions exclude administrator accounts and reject elevated roles", async () => {
+    const protectedSetup = setup({
+      actorPermissions: [PermissionFlagsBits.ManageRoles],
+      botPermissions: [PermissionFlagsBits.ManageRoles],
+      targetPermissions: [PermissionFlagsBits.Administrator]
+    });
+
+    test("channel permission changes protect administrator roles and enforce target hierarchy", async () => {
+      const adminRole = setup({
+        actorPermissions: [PermissionFlagsBits.ManageChannels],
+        botPermissions: [PermissionFlagsBits.ManageChannels],
+        rolePermissions: [PermissionFlagsBits.Administrator]
+      });
+      adminRole.guild.channels = { fetch: async () => ({
+        id: TARGET_ID, name: "general", permissionOverwrites: { edit: async () => ({ id: OWNER_ID }) }
+      }) };
+      await assert.rejects(adminRole.service.preview(adminRole.guild, ACTOR_ID, {
+        type: "channel_permissions", channelId: TARGET_ID, targetId: OWNER_ID,
+        targetType: "role", allow: ["ViewChannel"], deny: []
+      }), /Administrator roles are protected/);
+    });
+
+    test("community settings are validated, previewed, saved, and audited", async () => {
+      const { service, guild, guildSettings, actionLogs } = setup({
+        actorPermissions: [PermissionFlagsBits.ManageGuild],
+        botPermissions: [PermissionFlagsBits.ViewChannel]
+      });
+      const action = {
+        type: "guild_setting", setting: "welcome",
+        value: { enabled: false, channelId: "", template: "Welcome {user}", imageUrl: "", autoRoleId: "" }
+      };
+      const preview = await service.preview(guild, ACTOR_ID, action);
+      assert.equal(preview.confirmationRequired, true);
+      const result = await service.execute(guild, ACTOR_ID, action);
+      assert.equal(result.result.verified, true);
+      assert.deepEqual(guildSettings.get("welcome"), action.value);
+      assert.equal(actionLogs.at(-1).outcome, "success");
+      await assert.rejects(service.preview(guild, ACTOR_ID, {
+        ...action, value: { enabled: true, channelId: "", template: "x", imageUrl: "http://invalid.test/image.png", autoRoleId: "" }
+      }), /Invalid action.*HTTPS URL/);
+    });
+    await assert.rejects(protectedSetup.service.preview(protectedSetup.guild, ACTOR_ID, {
+      type: "bulk_role", operation: "assign", roleId: OWNER_ID, scope: "selected", memberIds: [TARGET_ID]
+    }), /No eligible members/);
+
+    const elevatedSetup = setup({
+      actorPermissions: [PermissionFlagsBits.ManageRoles],
+      botPermissions: [PermissionFlagsBits.ManageRoles],
+      rolePermissions: [PermissionFlagsBits.Administrator]
+    });
+    await assert.rejects(elevatedSetup.service.preview(elevatedSetup.guild, ACTOR_ID, {
+      type: "bulk_role", operation: "assign", roleId: OWNER_ID, scope: "all"
+    }), /Administrator roles are protected/);
   });
   assert.equal((await allowed.service.preview(allowed.guild, ACTOR_ID, { type: "edit_role", roleId: OWNER_ID, roleName: "helpers" })).confirmationRequired, true);
 

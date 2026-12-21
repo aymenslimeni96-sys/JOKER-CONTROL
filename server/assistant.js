@@ -151,7 +151,7 @@ export function createAssistant(config) {
           messages: [
             {
               role: "system",
-              content: `Convert the user's English or Arabic request into one allowlisted JOKER CONTROL action. Never produce code, tools, URLs, or arbitrary API requests. Never invent IDs, message text, targets, permissions, or server identifiers. Ask a concise bilingual clarification when information is missing. Return only JSON shaped as {"status":"ready","action":...}, {"status":"clarify","question":"..."}, or {"status":"unsupported","question":"..."}. The action must match this JSON Schema exactly: ${JSON.stringify(actionFormat)}`
+              content: `Convert the user's English or Arabic request into one allowlisted INFINOX action. Never produce code, tools, URLs, or arbitrary API requests. Never invent IDs, message text, targets, permissions, or server identifiers. Ask a concise bilingual clarification when information is missing. Return only JSON shaped as {"status":"ready","action":...}, {"status":"clarify","question":"..."}, or {"status":"unsupported","question":"..."}. The action must match this JSON Schema exactly: ${JSON.stringify(actionFormat)}`
             },
             ...parsedHistory.data,
             { role: "user", content: parsed.data }
