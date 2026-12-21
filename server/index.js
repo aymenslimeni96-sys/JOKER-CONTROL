@@ -219,7 +219,8 @@ app.get("/api/auth/login", rateLimit(10, 60_000), (_req, res) => {
     client_id: config.DISCORD_CLIENT_ID,
     response_type: "code",
     redirect_uri: config.DISCORD_REDIRECT_URI,
-    scope: "identify guilds"
+    scope: "identify guilds",
+    state: state
   });
   res.redirect(`https://discord.com/oauth2/authorize?${query}`);
 });
@@ -227,28 +228,33 @@ app.get("/api/auth/login", rateLimit(10, 60_000), (_req, res) => {
 app.get("/api/auth/callback", rateLimit(20, 60_000), async (req, res) => {
   const stateCookie = cookieMap(req)[STATE_COOKIE];
   clearCookie(res, STATE_COOKIE, "/api/auth");
-  if (!req.query.code || !stateCookie || !constantTimeEqual(req.query.state, stateCookie)) {
+  try {
+    if (!req.query.code || !stateCookie || !constantTimeEqual(req.query.state, stateCookie)) {
+      return res.redirect(`${config.APP_ORIGIN}/?auth=failed`);
+    }
+    const token = await exchangeToken({
+      grant_type: "authorization_code", code: String(req.query.code), redirect_uri: config.DISCORD_REDIRECT_URI
+    });
+    const profileResponse = await fetch("https://discord.com/api/v10/users/@me", {
+      headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(10_000)
+    });
+    if (!profileResponse.ok) throw new Error("Discord profile verification failed.");
+    const profile = await profileResponse.json();
+    const id = randomBytes(32).toString("hex");
+    const csrfToken = randomBytes(32).toString("hex");
+    store.saveSession({
+      id, userId: profile.id, username: profile.global_name || profile.username,
+      accessToken: token.access_token, refreshToken: token.refresh_token,
+      expiresAt: Date.now() + token.expires_in * 1000,
+      sessionExpiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
+      csrfToken
+    });
+    setCookie(res, SESSION_COOKIE, `${id}.${hmac(id)}`, { maxAge: 7 * 24 * 60 * 60 });
+    return res.redirect(config.APP_ORIGIN);
+  } catch (error) {
+    console.error("OAuth callback failed:", error.message);
     return res.redirect(`${config.APP_ORIGIN}/?auth=failed`);
   }
-  const token = await exchangeToken({
-    grant_type: "authorization_code", code: String(req.query.code), redirect_uri: config.DISCORD_REDIRECT_URI
-  });
-  const profileResponse = await fetch("https://discord.com/api/v10/users/@me", {
-    headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(10_000)
-  });
-  if (!profileResponse.ok) throw new Error("Discord profile verification failed.");
-  const profile = await profileResponse.json();
-  const id = randomBytes(32).toString("hex");
-  const csrfToken = randomBytes(32).toString("hex");
-  store.saveSession({
-    id, userId: profile.id, username: profile.global_name || profile.username,
-    accessToken: token.access_token, refreshToken: token.refresh_token,
-    expiresAt: Date.now() + token.expires_in * 1000,
-    sessionExpiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
-    csrfToken
-  });
-  setCookie(res, SESSION_COOKIE, `${id}.${hmac(id)}`, { maxAge: 7 * 24 * 60 * 60 });
-  res.redirect(config.APP_ORIGIN);
 });
 
 app.get("/api/auth/me", requireAuth, (req, res) => res.json({
