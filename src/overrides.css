@@ -1,0 +1,25 @@
+.module-settings{margin-top:12px;border-top:1px solid #292820;padding-top:10px}
+.module-settings summary{font:9px "DM Mono",monospace;color:#bfa568;text-transform:uppercase;letter-spacing:.08em;cursor:pointer}
+.threshold-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:11px}
+.threshold-grid label{display:grid;gap:4px;font:7px "DM Mono",monospace;color:#817d71;letter-spacing:.03em}
+.threshold-grid input,.threshold-grid select{width:100%;min-width:0;background:#0b0b0a;border:1px solid #302f28;border-radius:2px;padding:7px;color:#d6d1c7;font:9px "DM Mono",monospace}
+.threshold-wide{grid-column:1/-1}
+.threshold-save{grid-column:1/-1;justify-self:start;padding:7px 10px;font-size:9px}
+.prompt-suggestion{display:block;width:100%;padding:10px 0;border:0;border-bottom:1px solid #282720;background:transparent;text-align:left;font-size:10px;color:#b4b1a8}
+.prompt-suggestion:hover{color:#ead49a}
+.language-toggle{border:1px solid #3b392f;background:#121210;color:#cfb16d;border-radius:3px;padding:7px 9px;font:10px "DM Mono",monospace}
+.app-shell[dir=rtl] .sidebar{left:auto;right:0;border-right:0;border-left:1px solid var(--line)}
+.app-shell[dir=rtl] .main{margin-left:0;margin-right:248px}
+.app-shell[dir=rtl] .nav-item.selected{box-shadow:inset -2px 0 var(--gold)}
+.app-shell[dir=rtl] .crumb b{padding:0 11px}
+.structure-layout{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.structure-divider{border-top:1px solid var(--line);margin:20px 0}
+.structure-actions{display:flex;gap:8px;flex-wrap:wrap}
+.button-danger{background:#321b18;border-color:#713b35;color:#e5a69c}
+.permission-columns{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.permission-columns fieldset{border:1px solid var(--line);padding:9px;display:grid;gap:7px}
+.permission-columns legend{font:8px "DM Mono",monospace;color:#bfa568}
+.permission-columns label{display:flex;align-items:center;gap:6px;color:#aaa69b;font:9px "DM Mono",monospace}
+.permission-columns input{width:auto;accent-color:var(--gold)}
+@media(max-width:900px){.app-shell[dir=rtl] .main{margin-right:68px;margin-left:0}}
+@media(max-width:1150px){.structure-layout{grid-template-columns:1fr}}
